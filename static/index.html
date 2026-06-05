@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vLLM Serve Monitor</title>
+    <!-- Outfit & Inter Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <!-- FontAwesome for Premium Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Custom Style Sheet -->
+    <link rel="stylesheet" href="style.css">
+    <!-- ApexCharts CDN for beautiful charts -->
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+</head>
+<body>
+    <div class="dashboard-wrapper">
+        <!-- Sidebar Navigation & Control Panel -->
+        <aside class="sidebar">
+            <div class="brand-section">
+                <i class="fa-solid fa-pulse brand-icon"></i>
+                <div class="brand-meta">
+                    <h1>vLLM PULSE</h1>
+                    <span>Serving Monitor</span>
+                </div>
+            </div>
+
+            <div class="control-section">
+                <h3>CONNECTION MODE</h3>
+                <div class="toggle-container">
+                    <button id="btn-mode-sim" class="toggle-btn active" onclick="setConnectionMode('simulated')">
+                        <i class="fa-solid fa-sliders"></i> Simulator
+                    </button>
+                    <button id="btn-mode-live" class="toggle-btn" onclick="setConnectionMode('live')">
+                        <i class="fa-solid fa-network-wired"></i> Live Engine
+                    </button>
+                </div>
+
+                <div id="live-config-panel" class="hidden-panel">
+                    <label for="input-vllm-url">vLLM Metrics URL</label>
+                    <div class="input-with-action">
+                        <input type="text" id="input-vllm-url" value="http://localhost:8000" placeholder="http://localhost:8000">
+                        <button id="btn-save-url" onclick="saveLiveConfig()"><i class="fa-solid fa-check"></i></button>
+                    </div>
+                </div>
+
+                <div id="sim-config-panel" class="control-group">
+                    <label for="select-scenario">Simulation Scenario</label>
+                    <div class="custom-select-wrapper">
+                        <select id="select-scenario" onchange="changeScenario()">
+                            <option value="idle">Idle / Low Traffic</option>
+                            <option value="normal" selected>Normal Traffic</option>
+                            <option value="burst">Burst Traffic</option>
+                            <option value="overload">Overloaded Queue</option>
+                            <option value="rag">RAG Pipeline (High Hit Rate)</option>
+                        </select>
+                        <i class="fa-solid fa-chevron-down select-chevron"></i>
+                    </div>
+                </div>
+            </div>
+
+            <div class="alerts-threshold-section">
+                <h3>ALERT THRESHOLDS</h3>
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <span>Max Queue Waiting</span>
+                        <span id="val-threshold-queue">10</span>
+                    </div>
+                    <input type="range" id="threshold-queue" min="2" max="50" value="10" oninput="updateThresholdsDisplay()">
+                </div>
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <span>Max KV Cache %</span>
+                        <span id="val-threshold-cache">90%</span>
+                    </div>
+                    <input type="range" id="threshold-cache" min="50" max="98" value="90" oninput="updateThresholdsDisplay()">
+                </div>
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <span>Max ITL SLO</span>
+                        <span id="val-threshold-itl">150ms</span>
+                    </div>
+                    <input type="range" id="threshold-itl" min="50" max="500" step="10" value="150" oninput="updateThresholdsDisplay()">
+                </div>
+                <button class="save-thresholds-btn" onclick="saveThresholds()">
+                    <i class="fa-solid fa-floppy-disk"></i> Apply Thresholds
+                </button>
+            </div>
+
+            <div class="status-footer">
+                <div class="status-indicator">
+                    <span class="status-dot green pulse" id="status-connection-dot"></span>
+                    <span id="status-connection-text">Simulating (NORMAL)</span>
+                </div>
+                <span class="version-tag">vLLM 0.18.0 CPU</span>
+            </div>
+        </aside>
+
+        <!-- Main Body -->
+        <main class="main-content">
+            <!-- Top Metric Stats Cards -->
+            <section class="kpi-grid">
+                <div class="kpi-card" id="kpi-running">
+                    <div class="kpi-icon-wrapper blue">
+                        <i class="fa-solid fa-circle-play"></i>
+                    </div>
+                    <div class="kpi-data">
+                        <h3>RUNNING REQUESTS</h3>
+                        <div class="value-container">
+                            <span class="kpi-value" id="kpi-val-running">0</span>
+                            <span class="kpi-unit">active</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="kpi-card" id="kpi-waiting">
+                    <div class="kpi-icon-wrapper amber">
+                        <i class="fa-solid fa-hourglass-half"></i>
+                    </div>
+                    <div class="kpi-data">
+                        <h3>WAITING IN QUEUE</h3>
+                        <div class="value-container">
+                            <span class="kpi-value" id="kpi-val-waiting">0</span>
+                            <span class="kpi-unit">requests</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="kpi-card" id="kpi-cache">
+                    <div class="kpi-icon-wrapper purple">
+                        <i class="fa-solid fa-memory"></i>
+                    </div>
+                    <div class="kpi-data">
+                        <h3>KV CACHE USAGE</h3>
+                        <div class="value-container">
+                            <span class="kpi-value" id="kpi-val-cache">0.0%</span>
+                            <span class="kpi-unit">allocated</span>
+                        </div>
+                    </div>
+                    <!-- Micro progress bar -->
+                    <div class="mini-progress-container">
+                        <div class="mini-progress-bar" id="kpi-bar-cache" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <div class="kpi-card" id="kpi-throughput">
+                    <div class="kpi-icon-wrapper green">
+                        <i class="fa-solid fa-bolt"></i>
+                    </div>
+                    <div class="kpi-data">
+                        <h3>TOTAL THROUGHPUT</h3>
+                        <div class="value-container">
+                            <span class="kpi-value" id="kpi-val-throughput">0.0</span>
+                            <span class="kpi-unit">tok/s (dec)</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Mid Section: Dashboard Visualizations -->
+            <section class="charts-layout">
+                <div class="chart-container span-large">
+                    <div class="chart-header">
+                        <h2><i class="fa-solid fa-chart-line"></i> Concurrency & Queue Dynamics</h2>
+                        <span class="chart-sub">Active batch composition over time</span>
+                    </div>
+                    <div id="chart-concurrency" class="apex-chart-element"></div>
+                </div>
+
+                <div class="chart-container">
+                    <div class="chart-header">
+                        <h2><i class="fa-solid fa-server"></i> KV Cache Block Pressure</h2>
+                        <span class="chart-sub">GPU Block saturation factor (%)</span>
+                    </div>
+                    <div id="chart-cache-pressure" class="apex-chart-element"></div>
+                </div>
+
+                <div class="chart-container span-large">
+                    <div class="chart-header">
+                        <h2><i class="fa-solid fa-chart-area"></i> Generation vs. Prefill Velocity</h2>
+                        <span class="chart-sub">Prompt processing and token decoding rates</span>
+                    </div>
+                    <div id="chart-throughput" class="apex-chart-element"></div>
+                </div>
+
+                <div class="chart-container">
+                    <div class="chart-header">
+                        <h2><i class="fa-solid fa-gauge-high"></i> Cache Hits & Latency</h2>
+                        <span class="chart-sub">Prefix hit percentage & averages</span>
+                    </div>
+                    <div class="latency-dashboard">
+                        <div class="hit-rate-gauge-container">
+                            <div class="hit-rate-gauge-circle" id="hit-rate-radial">
+                                <span id="hit-rate-val">0%</span>
+                                <span class="label">Prefix Hit</span>
+                            </div>
+                        </div>
+                        <div class="latency-metrics-text">
+                            <div class="text-stat">
+                                <span class="label">Time to First Token (TTFT)</span>
+                                <span class="value" id="val-avg-ttft">0 ms</span>
+                            </div>
+                            <div class="text-stat">
+                                <span class="label">Inter-Token Latency (ITL)</span>
+                                <span class="value" id="val-avg-itl">0 ms</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Bottom Section: Alerts Log & Interactive Playground -->
+            <section class="alerts-playground-grid">
+                <!-- Alerts Center -->
+                <div class="panel-card alerts-panel">
+                    <div class="panel-header">
+                        <h2><i class="fa-solid fa-triangle-exclamation"></i> Alerts & SLO Diagnostics</h2>
+                        <span class="alert-badge-count" id="active-alert-count">0 Active</span>
+                    </div>
+                    <div class="alerts-log-container" id="alerts-log">
+                        <div class="empty-alerts">
+                            <i class="fa-solid fa-circle-check"></i>
+                            <p>No active SLO violations. Server is operating within parameters.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Prompt Playground -->
+                <div class="panel-card playground-panel">
+                    <div class="panel-header">
+                        <h2><i class="fa-solid fa-terminal"></i> Serving Playground & Telemetry</h2>
+                        <span class="playground-status" id="playground-status-lbl">Ready</span>
+                    </div>
+                    <div class="playground-console">
+                        <div class="console-output-container">
+                            <div id="playground-output" class="console-output">Submit a prompt to test stream rendering, tokens speed, and logprobs.</div>
+                        </div>
+                        <div class="console-input-bar">
+                            <input type="text" id="playground-input" placeholder="Type a prompt for the model..." onkeydown="handlePlaygroundKey(event)">
+                            <button id="btn-send-prompt" onclick="sendPrompt()"><i class="fa-solid fa-paper-plane"></i></button>
+                        </div>
+                        <div class="playground-telemetry" id="playground-telemetry">
+                            <span>TTFT: <strong id="pg-ttft">-</strong></span>
+                            <span>Speed: <strong id="pg-speed">-</strong></span>
+                            <span>Tokens: <strong id="pg-count">-</strong></span>
+                            <span class="logprob-tag hidden" id="logprob-inspector" onclick="toggleLogprobsTooltip()">
+                                <i class="fa-solid fa-magnifying-glass-chart"></i> Logprobs
+                                <span class="logprob-tooltip hidden" id="logprob-tooltip-content">No logprobs tracked.</span>
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+    <!-- Custom JavaScript Application -->
+    <script src="app.js"></script>
+</body>
+</html>
