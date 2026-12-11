@@ -156,6 +156,10 @@ async function fetchConfig() {
         connectionMode = config.mode;
         activeScenario = config.scenario;
         alertThresholds = config.thresholds;
+        const urlInput = document.querySelector("#input-vllm-url");
+        if (urlInput && config.vllm_url) {
+            urlInput.value = config.vllm_url;
+        }
 
         // Update UI state
         updateSidebarControlsUI();
@@ -334,8 +338,8 @@ function renderAlerts(alerts) {
             <div class="alert-item ${severityClass}">
                 <i class="fa-solid ${icon} alert-item-icon"></i>
                 <div class="alert-item-content">
-                    <h4>${alert.title}</h4>
-                    <p>${alert.message}</p>
+                    <h4>${escapeHtml(alert.title)}</h4>
+                    <p>${escapeHtml(alert.message)}</p>
                     <span class="alert-item-time"><i class="fa-regular fa-clock"></i> ${timeStr}</span>
                 </div>
             </div>
@@ -424,11 +428,15 @@ async function setConnectionMode(mode) {
 async function saveLiveConfig() {
     const url = document.querySelector("#input-vllm-url").value;
     try {
-        await fetch('/api/config', {
+        const response = await fetch('/api/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ vllm_url: url })
         });
+        if (!response.ok) {
+            console.error("Invalid vLLM URL:", await response.text());
+            return;
+        }
         showTemporaryButtonSuccess("#btn-save-url");
         startSSEMetrics();
     } catch (err) {
@@ -567,15 +575,24 @@ async function sendPrompt() {
             throw new Error("No readable body stream");
         }
 
+        if (!response.ok) {
+            throw new Error(`Request failed (${response.status})`);
+        }
+
         const reader = response.body.getReader();
         const decoder = new TextDecoder("utf-8");
+        let streamBuffer = "";
 
         while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+                streamBuffer += decoder.decode();
+            } else {
+                streamBuffer += decoder.decode(value, { stream: true });
+            }
 
-            const chunk = decoder.decode(value);
-            const lines = chunk.split("\n");
+            const lines = streamBuffer.split("\n");
+            streamBuffer = done ? "" : (lines.pop() || "");
 
             for (const line of lines) {
                 if (!line.trim()) continue;
@@ -583,6 +600,9 @@ async function sendPrompt() {
                 try {
                     const chunkData = JSON.parse(line);
                     
+                    if (chunkData.error) {
+                        throw new Error(chunkData.error);
+                    }
                     if (chunkData.done) {
                         break;
                     }
@@ -632,9 +652,13 @@ async function sendPrompt() {
                     speedEl.innerText = `${speed.toFixed(1)} tok/s`;
 
                 } catch (e) {
-                    // JSON parsing failed for a partial chunk, skip
+                    if (e instanceof SyntaxError) {
+                        continue;
+                    }
+                    throw e;
                 }
             }
+            if (done) break;
         }
         
         // Streaming finished
@@ -649,11 +673,21 @@ async function sendPrompt() {
         }
 
     } catch (err) {
-        outputEl.innerHTML = `<span style="color:var(--color-danger)">Playground error: ${err.message}</span>`;
+        outputEl.innerHTML = `<span style="color:var(--color-danger)">Playground error: ${escapeHtml(err.message)}</span>`;
         statusLbl.innerText = "Error";
         statusLbl.className = "playground-status";
         isStreaming = false;
     }
+}
+
+// Escape HTML entities before inserting dynamic text into the DOM
+function escapeHtml(text) {
+    return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 }
 
 // Convert markdown-ish newlines to <br> for simple HTML display in playground
@@ -668,7 +702,7 @@ function formatOutputText(text) {
 // Parse logprobs into visual list
 function renderLogprobsTooltip() {
     const contentEl = document.querySelector("#logprob-tooltip-content");
-    let html = "<strong>Token Logprobs:</strong>\n";
+    let html = "Token Logprobs:\n";
     
     // Pick a subset of interesting tokens (last 5 or random)
     const samples = latestLogprobs.slice(-5);
