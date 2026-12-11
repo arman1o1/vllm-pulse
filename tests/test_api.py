@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import MutableMapping
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -181,16 +183,60 @@ def test_root_app_shim_exports(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_metrics_sse_stream_emits_valid_event() -> None:
-    app = create_app(enable_poller=False, simulator_seed=42, poll_interval=0.05)
-    asyncio.run(app.state.monitor.poll_once())
+    # Drive ASGI directly so Python 3.10 (Starlette 1.7.x TestClient) does not buffer infinitely.
+    async def _run() -> None:
+        app = create_app(enable_poller=False, simulator_seed=42, poll_interval=0.05)
+        try:
+            await app.state.monitor.poll_once()
+            disconnected = asyncio.Event()
+            status_code: int | None = None
+            headers: dict[str, str] = {}
+            chunks: list[str] = []
 
-    with TestClient(app) as client, client.stream("GET", "/api/metrics/stream") as resp:
-        assert resp.status_code == 200
-        assert "text/event-stream" in resp.headers["content-type"]
-        for line in resp.iter_lines():
-            if line.startswith("data: "):
-                payload = json.loads(line[6:])
-                assert "metrics" in payload
-                assert "alerts" in payload
-                assert payload["config"]["mode"] == "simulated"
-                break
+            scope: dict[str, Any] = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/api/metrics/stream",
+                "raw_path": b"/api/metrics/stream",
+                "query_string": b"",
+                "headers": [],
+                "server": ("testserver", 80),
+                "client": ("127.0.0.1", 12345),
+            }
+
+            async def receive() -> dict[str, Any]:
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message: MutableMapping[str, Any]) -> None:
+                nonlocal status_code, headers
+                if message["type"] == "http.response.start":
+                    status_code = int(message["status"])
+                    headers = {
+                        k.decode().lower(): v.decode() for k, v in message.get("headers", [])
+                    }
+                elif message["type"] == "http.response.body":
+                    body = message.get("body", b"")
+                    if body:
+                        chunks.append(body.decode("utf-8"))
+                        if "data: " in chunks[-1]:
+                            disconnected.set()
+
+            await asyncio.wait_for(app(scope, receive, send), timeout=5.0)
+            assert status_code == 200
+            assert "text/event-stream" in headers["content-type"]
+            data_lines = [
+                line[6:] for line in "".join(chunks).splitlines() if line.startswith("data: ")
+            ]
+            assert data_lines
+            payload = json.loads(data_lines[0])
+            assert "metrics" in payload
+            assert "alerts" in payload
+            assert payload["config"]["mode"] == "simulated"
+        finally:
+            await app.state.monitor.close()
+
+    asyncio.run(_run())
